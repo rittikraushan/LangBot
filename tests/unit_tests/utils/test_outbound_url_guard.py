@@ -9,6 +9,7 @@ from langbot.pkg.utils.outbound_url import (
     assert_safe_local_media_path,
     assert_safe_outbound_url,
 )
+from langbot.pkg.utils.web_page import WebPageError, read_page
 
 
 @pytest.mark.parametrize(
@@ -106,7 +107,9 @@ def test_relative_local_media_path_is_refused():
 def test_traversal_out_of_root_is_refused(tmp_path):
     (tmp_path / 'sub').mkdir()
     with pytest.raises(UnsafeOutboundUrlError):
-        assert_safe_local_media_path(str(tmp_path / 'sub' / '..' / '..' / 'etc' / 'passwd'), allowed_roots=(str(tmp_path),))
+        assert_safe_local_media_path(
+            str(tmp_path / 'sub' / '..' / '..' / 'etc' / 'passwd'), allowed_roots=(str(tmp_path),)
+        )
 
 
 def test_symlink_escaping_root_is_refused(tmp_path):
@@ -123,3 +126,45 @@ def test_symlink_escaping_root_is_refused(tmp_path):
 def test_directory_is_not_accepted_as_media(tmp_path):
     with pytest.raises(UnsafeOutboundUrlError):
         assert_safe_local_media_path(str(tmp_path), allowed_roots=(str(tmp_path),))
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        'https://example.com:99999/',
+        'https://example.com:abc/',
+        'http://1.1.1.1:99999/',
+        'http://1.1.1.1:abc/',
+    ],
+)
+def test_invalid_port_is_refused(url):
+    with pytest.raises(UnsafeOutboundUrlError):
+        assert_safe_outbound_url(url)
+
+
+def test_uppercase_https_uses_default_port_443(monkeypatch):
+    seen_ports = []
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        seen_ports.append(port)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', port))]
+
+    monkeypatch.setattr(socket, 'getaddrinfo', fake_getaddrinfo)
+    assert assert_safe_outbound_url('HTTPS://example.com/path') == 'HTTPS://example.com/path'
+    assert seen_ports == [443]
+
+
+def test_unparseable_resolved_address_is_refused(monkeypatch):
+    monkeypatch.setattr(
+        socket,
+        'getaddrinfo',
+        lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('not-an-ip', 80))],
+    )
+    with pytest.raises(UnsafeOutboundUrlError):
+        assert_safe_outbound_url('http://example.com/x')
+
+
+async def test_read_page_refuses_invalid_port():
+    with pytest.raises(WebPageError) as exc_info:
+        await read_page('https://example.com:99999/')
+    assert exc_info.value.code == 'web_page_refused'

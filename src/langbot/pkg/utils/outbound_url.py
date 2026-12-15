@@ -58,6 +58,10 @@ def _parse_and_check_scheme(url: str) -> urllib.parse.SplitResult:
         raise UnsafeOutboundUrlError(f'unsupported URL scheme: {parsed.scheme or "<none>"}')
     if not parsed.hostname:
         raise UnsafeOutboundUrlError('URL has no host')
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise UnsafeOutboundUrlError(f'URL has invalid port: {exc}') from exc
     return parsed
 
 
@@ -104,8 +108,9 @@ def assert_safe_outbound_url(
         return url
 
     # Resolve so a public-looking name pointing at an internal address is caught.
+    port = parsed.port if parsed.port is not None else (443 if parsed.scheme.lower() == 'https' else 80)
     try:
-        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == 'https' else 80))
+        infos = socket.getaddrinfo(host, port)
     except socket.gaierror as exc:
         raise UnsafeOutboundUrlError(f'cannot resolve host {host}: {exc}') from exc
 
@@ -116,8 +121,8 @@ def assert_safe_outbound_url(
     for address in addresses:
         try:
             ip = ipaddress.ip_address(address)
-        except ValueError:
-            continue
+        except ValueError as exc:
+            raise UnsafeOutboundUrlError(f'refusing to fetch {host} ({address}): unparseable address') from exc
         reason = _reject_reason(ip)
         if reason is not None:
             raise UnsafeOutboundUrlError(f'refusing to fetch {host} ({address}): {reason}')
